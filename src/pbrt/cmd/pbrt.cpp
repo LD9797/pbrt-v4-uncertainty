@@ -64,6 +64,9 @@ Rendering options:
   --nrc-config <path>           Path to tcnn JSON config file for the NRC network.
                                 (Default: built-in 64-wide 3-layer MLP)
   --nrc-output <path>           Save path for the NRC predicted image. (Default: disabled -- no diagnostic image written)
+  --nrc-metrics-csv <path>      Write pre-training NRC metrics per sample to CSV.
+                                MSE, relMSE, MAE use linear radiance in both domains;
+                                nrc_loss uses the training domain (SpectralRelativeL2).
     --nrc-radiance-domain <mode>  NRC target/prediction domain: "linear" (default)
                                                                 or "log" (log1p targets, expm1 decode at inference).
   --enable-nrc                  Enable the Neural Radiance Cache side-computation. (Default: disabled)
@@ -217,6 +220,7 @@ int main(int argc, char *argv[]) {
             ParseArg(&iter, args.end(), "nrc-warmup-samples", &options.nrcWarmupSamples, onError) ||
             ParseArg(&iter, args.end(), "nrc-config", &options.nrcConfigFile, onError) ||
             ParseArg(&iter, args.end(), "nrc-output", &options.nrcOutputFile, onError) ||
+            ParseArg(&iter, args.end(), "nrc-metrics-csv", &options.nrcMetricsCSV, onError) ||
             ParseArg(&iter, args.end(), "enable-nrc", &options.enableNRC, onError) ||
             ParseArg(&iter, args.end(), "nrc-debug", &options.nrcDebug, onError) ||
             ParseArg(&iter, args.end(), "nrc-brightness-oversampling",

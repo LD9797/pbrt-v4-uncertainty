@@ -24,6 +24,7 @@
 #include <pbrt/wavefront/workqueue.h>
 
 #include <cstdint>
+#include <cstdio>
 #include <random>
 #include <string>
 #include <vector>
@@ -397,6 +398,8 @@ class WavefrontPathIntegrator {
     nrc::NeuralRadianceCache *nrcCache = nullptr;
     int nrcSampleCounter = 0;
     float nrcLastLoss = 0.f;
+    // --nrc-metrics-csv: flushed after each sample and closed at end of Render().
+    FILE *nrcMetricsFile = nullptr;
     // False until nrcSampleCounter reaches Options->nrcWarmupSamples; while
     // false, nrcTerminateAndSubstitute (surfscatter.cpp) never fires, so
     // every path traces to completion for real and only trains the cache --

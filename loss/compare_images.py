@@ -80,7 +80,9 @@ def compute_metrics(reference: np.ndarray, test: np.ndarray) -> dict:
     mae = float(np.mean(np.abs(diff)))
     rel_mse = float(np.mean(diff ** 2 / (reference ** 2 + RELMSE_EPS)))
 
-    data_range = float(max(reference.max(), test.max()) - min(reference.min(), test.min()))
+    # Fix the range per reference so outliers in a test image cannot inflate
+    # its PSNR (or alter SSIM's normalization) across seeds/representations.
+    data_range = float(reference.max() - reference.min())
     data_range = data_range if data_range > 0 else 1.0
     psnr = float("inf") if mse == 0 else 20 * np.log10(data_range) - 10 * np.log10(mse)
     ssim = float(structural_similarity(reference, test, channel_axis=2, data_range=data_range))
