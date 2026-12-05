@@ -72,8 +72,7 @@ nrc/
 ├── nrc.h/cu                    # NeuralRadianceCache — TCNN wrapper (Pimpl)
 ├── nrc_config.h                # Embedded default JSON config (constexpr)
 ├── nrc_feature_extractor.h/cu  # Extract 53 spectral features and reflectance/weights at BSDF hits
-├── nrc_integrator_hooks.h/cpp  # Integrator integration: reset/train/infer/dump
-└── nrc_image_io.cpp            # EXR output for predicted radiance image
+└── nrc_integrator_hooks.h/cpp  # Reset, render inference, training-tile adaptation, EXR output
 ```
 
 **Data Flow:**
@@ -84,14 +83,16 @@ Wavefront Integrator (per scanline pass)
          │        │
          │        └─→ nrc::ExtractFeatures()  [writes input, reflectance and weight rows]
          │
-         ├─→ UpdateFilm() → nrcTargets (radiance at first hit)
-         │
-         └─→ nrc::TrainAndInferStep()
-                  │
-                  ├─→ Compact valid samples
-                  ├─→ nrcCache.TrainN()  [Adam/L2 on TCNN]
-                  └─→ nrcCache.Inference() → nrcPredictedRGB (per-pixel)
+         ├─→ nrc::InferenceForRenderPaths() → pixelSampleState.L
+         ├─→ UpdateFilm()
+         └─→ NRCTrainingSuffixFinish() → NRCAccumulateTrainingRecords()
+
+After all scanline bands: NRCTrainAccumulatedRecords() → nrc::UpdateTrainingTile()
 ```
+
+Phase 4 is incremental: allocation, training-suffix processing and sample-wide
+training still reside in `wavefront/integrator.cpp`; the proposed single-member
+`NRCIntegratorHooks` design below is a target, not the current implementation.
 
 ---
 

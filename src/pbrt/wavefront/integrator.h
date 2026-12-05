@@ -547,8 +547,6 @@ class WavefrontPathIntegrator {
     float nrcSuffixNEEGenMax = 0.f, nrcSuffixNEEVisMax = 0.f;
     std::vector<float> nrcSuffixLocalSnapshotScratch;  // reused scratch, nrcBatchSize*NSpectrumSamples floats
 
-    void NRCResetSampleBuffers();
-    void NRCCaptureFinalRadiance();
     // Gather + compact this band's valid training records (first-hit +
     // suffix) into nrcCompactInputs/Targets/Aux, appending starting at
     // nrcAccumulatedRecords. Does NOT train -- call once per scanline band.
@@ -558,15 +556,8 @@ class WavefrontPathIntegrator {
     // Call once per full sample (SPP), after every scanline band has been
     // rendered and accumulated with the same network state.
     void NRCTrainAccumulatedRecords();
-    // Adapts nrcTrainingTileW/H so the next sample's generated training
-    // record count tracks kNRCTrainingBudget. Called once at the end of
-    // NRCTrainAccumulatedRecords(), i.e. once per full SPP -- never between
-    // scanline bands, so every band within one sample keeps using the same
-    // tile dimensions (see the band-coherent update cycle in Render()).
-    void NRCUpdateTrainingTile(uint32_t generatedRecords);
     void NRCInferenceForRenderPaths();
     void NRCTrainingSuffixFinish();
-    void NRCDumpPredictedImage(const std::string &filename);
 #endif  // PBRT_BUILD_NRC
 };
 

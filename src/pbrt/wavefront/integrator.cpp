@@ -46,6 +46,7 @@
 
 #ifdef PBRT_BUILD_NRC
 #include <pbrt/nrc/nrc.h>
+#include <pbrt/nrc/nrc_integrator_hooks.h>
 #endif
 
 namespace pbrt {
@@ -582,7 +583,7 @@ Float WavefrontPathIntegrator::Render() {
 
 #ifdef PBRT_BUILD_NRC
                 // Reset NRC sample buffers for the new scanline range.
-                NRCResetSampleBuffers();
+                nrc::ResetSampleBuffers(*this);
 #endif
 
                 Transform cameraMotion;
@@ -790,7 +791,7 @@ Float WavefrontPathIntegrator::Render() {
         // nrc_predicted.exr reflects one consistent network state.
         for (int y0 = pixelBounds.pMin.y; y0 < pixelBounds.pMax.y;
              y0 += scanlinesPerPass) {
-            NRCResetSampleBuffers();
+            nrc::ResetSampleBuffers(*this);
             RayQueue *cameraRayQueue = CurrentRayQueue(0);
             RayQueue *nextQueue     = NextRayQueue(0);
             Do("NRC final: reset queues", PBRT_CPU_GPU_LAMBDA() {
@@ -843,7 +844,7 @@ Float WavefrontPathIntegrator::Render() {
             });
             cudaDeviceSynchronize();
         }
-        NRCDumpPredictedImage(Options->nrcOutputFile);
+        nrc::DumpPredictedImage(*this, Options->nrcOutputFile);
         LOG_VERBOSE("NRC: final loss %f", nrcLastLoss);
     }
 #endif
@@ -1330,52 +1331,6 @@ void WavefrontPathIntegrator::UpdateFramebufferFromFilm(Bounds2i pixelBounds,
 // ============================================================================
 // NRC milestone 2 hooks
 // ============================================================================
-
-void WavefrontPathIntegrator::NRCResetSampleBuffers() {
-    // Zero the validity mask and the (column-major) input/target staging
-    // buffers for this scanline pass.
-    if (!nrcCache)
-        return;
-
-    // Host-only running diagnostics (see integrator.h) for this pass.
-    nrcSuffixNEEGenCount = nrcSuffixNEEVisCount = 0;
-    nrcSuffixNEEGenMax = nrcSuffixNEEVisMax = 0.f;
-
-    float *inputs = nrcInputs;
-    float *targets = nrcTargets;
-    uint8_t *valid = nrcValid;
-    uint8_t *reachedQueryVertex = nrcReachedQueryVertex;
-    uint8_t *trainingPath = nrcTrainingPath;
-    uint8_t *renderQuery = nrcRenderQuery;
-    uint8_t *renderQueryDepth = nrcRenderQueryDepth;
-    float *spreadAccum = nrcPathSpreadAccum;
-    float *a0 = nrcPathA0;
-    uint8_t *suffixActive = nrcSuffixActive;
-    uint8_t *suffixLen = nrcSuffixLen;
-    uint8_t *suffixTerminatedByHeuristic = nrcSuffixTerminatedByHeuristic;
-    float *suffixSpreadAccum = nrcSuffixSpreadAccum;
-    float *suffixA0 = nrcSuffixA0;
-    const uint32_t batch = nrcBatchSize;
-    ParallelFor(
-        "NRC reset", batch, PBRT_CPU_GPU_LAMBDA(int i) {
-            valid[i] = 0;
-            reachedQueryVertex[i] = 0;
-            trainingPath[i] = 0;
-            renderQuery[i] = 0;
-            renderQueryDepth[i] = 0;
-            spreadAccum[i] = 0.f;
-            a0[i] = 0.f;
-            suffixActive[i] = 0;
-            suffixLen[i] = 0;
-            suffixTerminatedByHeuristic[i] = 0;
-            suffixSpreadAccum[i] = 0.f;
-            suffixA0[i] = 0.f;
-            for (int c = 0; c < (int)kNRCInputDims; ++c)
-                inputs[i * (int)kNRCInputDims + c] = 0.f;
-            for (int c = 0; c < (int)kNRCOutputDims; ++c)
-                targets[i * (int)kNRCOutputDims + c] = 0.f;
-        });
-}
 
 namespace {
 // Diagnostic: log max/p99/p99.9 of per-sample magnitude (max channel) for a
@@ -2014,66 +1969,7 @@ void WavefrontPathIntegrator::NRCTrainAccumulatedRecords() {
     // how many records this whole SPP actually generated -- never between
     // scanline bands (this function only runs once per full sample), so
     // every band within one SPP keeps using identical tile dimensions.
-    NRCUpdateTrainingTile(available);
-}
-
-void WavefrontPathIntegrator::NRCUpdateTrainingTile(uint32_t generatedRecords) {
-    if (generatedRecords == 0)
-        return;
-
-    constexpr float target = float(kNRCTrainingBudget);
-
-    float ratio = float(generatedRecords) / target;
-
-    // Already close enough. Avoid constantly changing tile dimensions.
-    if (ratio >= 1.f - kNRCTileTolerance && ratio <= 1.f + kNRCTileTolerance)
-        return;
-
-    // Don't allow one unusual sample to cause a huge jump.
-    ratio = Clamp(ratio, 0.5f, 2.f);
-
-    float currentArea = float(nrcTrainingTileW * nrcTrainingTileH);
-
-    float desiredArea = currentArea * ratio;
-
-    // Reasonable safety bounds.
-    desiredArea = Clamp(desiredArea, 4.f, 128.f);
-
-    // Find a reasonably shaped integer tile close to desiredArea.
-    int bestW = nrcTrainingTileW;
-    int bestH = nrcTrainingTileH;
-    float bestScore = Infinity;
-
-    for (int h = 1; h <= 16; ++h) {
-        for (int w = h; w <= 32; ++w) {
-            float area = float(w * h);
-
-            float areaError = std::abs(area - desiredArea) / desiredArea;
-
-            // Prefer roughly 2:1 tiles when area is similar.
-            float aspect = float(w) / float(h);
-            float aspectError = std::abs(aspect - 2.f);
-
-            float score = areaError + 0.05f * aspectError;
-
-            if (score < bestScore) {
-                bestScore = score;
-                bestW = w;
-                bestH = h;
-            }
-        }
-    }
-
-    if (Options->nrcDebug) {
-        fprintf(stderr,
-                "NRC TILE: generated=%u target=%u "
-                "old=%dx%d desiredArea=%.2f new=%dx%d\n",
-                generatedRecords, kNRCTrainingBudget, nrcTrainingTileW, nrcTrainingTileH,
-                desiredArea, bestW, bestH);
-    }
-
-    nrcTrainingTileW = bestW;
-    nrcTrainingTileH = bestH;
+    nrc::UpdateTrainingTile(*this, available);
 }
 
 void WavefrontPathIntegrator::NRCTrainingSuffixFinish() {
@@ -2321,63 +2217,9 @@ void WavefrontPathIntegrator::NRCTrainingSuffixFinish() {
 }
 
 void WavefrontPathIntegrator::NRCInferenceForRenderPaths() {
-    // Render-time substitution (NRCTerminateAndSubstitute in
-    // surfscatter.cpp) never engages before nrcWarmedUp, so before that no
-    // path has nrcRenderQuery set -- running a full-batch Inference() call
-    // every pass during all nrcWarmupSamples warmup samples would be pure
-    // wasted work with no consumer for its output.
     if (!nrcCache || !nrcWarmedUp)
         return;
-    
-    // Ensure surfscatter.cpp's feature-row and snapshot writes for this pass
-    // are visible before tcnn reads nrcInputs.
-    // cudaDeviceSynchronize(); TEMP removal
-
-    // Inference runs over the whole (uncompacted) batch, same as the final
-    // debug sweep: harmless for slots that aren't a render query this pass,
-    // since those are filtered out below via nrcRenderQuery.
-    nrcCache->Inference(nrcInputs, nrcInferenceOutputs);
-    cudaDeviceSynchronize(); 
-
-    const uint8_t *renderQuery = nrcRenderQuery;
-    const float *outputs = nrcInferenceOutputs;
-    const float *snapshotBeta = nrcSnapshotBeta;
-    const float *reflectance = nrcReflectance;
-    auto *psState = &pixelSampleState;
-    const uint32_t batch = nrcBatchSize;
-    ParallelFor(
-        "NRC render substitution", batch, PBRT_CPU_GPU_LAMBDA(int i) {
-            if (!renderQuery[i])
-                return;
-            // The network predicts a factored quantity q at the query
-            // vertex, at this path's own sampled wavelengths (see the input
-            // row's wavelength dims in surfscatter.cpp) -- independent of
-            // any particular path's history. The suffix training targets it
-            // is trained against are raw (un-factored) Ls; the R = alpha+beta
-            // reflectance factorization happens inside the SpectralRelativeL2
-            // loss itself (spectral_relative_l2.h), which reconstructs
-            // L_hat_s = R*q before comparing it to Ls. Multiplying back by
-            // the same spectral reflectance here recovers that same
-            // predicted scattered radiance; that must then be weighted by
-            // the real prefix throughput that got this path to the query
-            // vertex (nrcSnapshotBeta, captured at that vertex in
-            // surfscatter.cpp), the same way a real continuation ray's
-            // radiance would be.
-            SampledSpectrum predicted;
-            for (int c = 0; c < NSpectrumSamples; ++c) {
-                float networkValue =
-                    std::max(0.f, outputs[i * (int)kNRCOutputDims + c]);
-                float r = std::max(reflectance[i * NSpectrumSamples + c], 1e-3f);
-                predicted[c] = networkValue * r;
-            }
-            SampledSpectrum beta;
-            for (int c = 0; c < NSpectrumSamples; ++c)
-                beta[c] = snapshotBeta[i * NSpectrumSamples + c];
-
-            SampledSpectrum Lprev = psState->L[i];
-            psState->L[i] = Lprev + beta * predicted;
-        });
-    // cudaDeviceSynchronize(); TEMP removal
+    nrc::InferenceForRenderPaths(*this);
 
     // Debug-only: the CPU reads of nrcRenderQuery/nrcRenderQueryDepth/
     // nrcInferenceOutputs below need the substitution kernel's writes (and
@@ -2394,26 +2236,6 @@ void WavefrontPathIntegrator::NRCInferenceForRenderPaths() {
     }
 }
 
-void WavefrontPathIntegrator::NRCDumpPredictedImage(const std::string &filename) {
-    if (!nrcPredictedRGB)
-        return;
-    const int W = nrcResolution.x;
-    const int H = nrcResolution.y;
-    std::string chNames[3] = {"R", "G", "B"};
-    Image img(PixelFormat::Float, Point2i(W, H),
-              pstd::span<const std::string>(chNames, 3));
-    for (int y = 0; y < H; ++y)
-        for (int x = 0; x < W; ++x)
-            for (int c = 0; c < 3; ++c)
-                img.SetChannel({x, y}, c,
-                               nrcPredictedRGB[(y * W + x) * 3 + c]);
-    ImageMetadata metadata;
-    if (img.Write(filename, metadata))
-        LOG_VERBOSE("NRC: wrote predicted image %s (%dx%d)", filename.c_str(),
-                    W, H);
-    else
-        LOG_ERROR("NRC: failed to write predicted image %s", filename.c_str());
-}
 #endif  // PBRT_BUILD_NRC
 
 }  // namespace pbrt
