@@ -1168,14 +1168,14 @@ if (PBRT_BUILD_NRC)
   target_compile_features(nrc_milestone1 PRIVATE cxx_std_17 cuda_std_17)
   set_target_properties(nrc_milestone1 PROPERTIES CUDA_ARCHITECTURES 86)
 
-  # Milestone 2: wire src/nrc/nrc.cu into pbrt_lib and let downstream targets
-  # see PBRT_BUILD_NRC so the wavefront integrator activates its NRC hooks.
-  set_source_files_properties (src/nrc/nrc.cu PROPERTIES LANGUAGE CUDA)
-  target_sources (pbrt_lib PRIVATE src/nrc/nrc.cu)
-  target_link_libraries (pbrt_lib PRIVATE tiny-cuda-nn)
-  target_compile_definitions (pbrt_lib PUBLIC PBRT_BUILD_NRC)
-  # tcnn lives in external/; nrc.cu includes <tiny-cuda-nn/...>. The
-  # tiny-cuda-nn target already exposes its include dirs publicly so this is
-  # picked up via target_link_libraries above.
+  # NRC module sources
+  set(PBRT_NRC_SOURCE
+    src/pbrt/nrc/nrc.cu
+  )
+  set_source_files_properties(${PBRT_NRC_SOURCE} PROPERTIES LANGUAGE CUDA)
+  target_sources(pbrt_lib PRIVATE ${PBRT_NRC_SOURCE})
+  target_link_libraries(pbrt_lib PRIVATE tiny-cuda-nn)
+  target_compile_definitions(pbrt_lib PUBLIC PBRT_BUILD_NRC)
+  # tiny-cuda-nn target exposes its include dirs publicly; nrc.cu includes <tiny-cuda-nn/...>
 endif ()
 

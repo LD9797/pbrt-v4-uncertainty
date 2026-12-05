@@ -45,7 +45,7 @@
 #endif  // PBRT_BUILD_GPU_RENDERER
 
 #ifdef PBRT_BUILD_NRC
-#include <nrc/nrc.h>
+#include <pbrt/nrc/nrc.h>
 #endif
 
 namespace pbrt {
