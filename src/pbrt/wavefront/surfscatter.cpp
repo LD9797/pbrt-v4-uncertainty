@@ -612,220 +612,29 @@ void WavefrontPathIntegrator::EvaluateMaterialAndBSDF(MaterialEvalQueue *evalQue
             }  // !nrcTerminateAndSubstitute
 
 #ifdef PBRT_BUILD_NRC
-            // This vertex was chosen as the NRC query vertex, OR is part of
-            // a training path's suffix (see the area-spread tracking blocks
-            // above): capture its feature vector, extending Muller et al.
-            // 2021's input layer with this path's sampled wavelengths (see
-            // integrator.h for the full dim-by-dim layout). Inputs are
-            // stored column-major: kNRCInputDims raw floats per slot
-            // (encoding happens in nrc_config.json). Non-suffix rows
-            // (non-training render-query paths) are written into nrcInputs, pixelIndex==
-            // slot, so NRCInferenceForRenderPaths can query the cache for
-            // them; nrcRenderQuery marks which of those still need a
-            // render-time cache substitution this pass. Suffix rows (every
-            // vertex of a training path's suffix, including the
-            // bootstrap-only one) are written into nrcSuffixInputs instead --
-            // nrcValid/nrcInputs are no longer used for training paths at
-            // all; their supervision comes entirely from the training-suffix
-            // mechanism (NRCTrainingSuffixFinish() in integrator.cpp).
+            // Capture either a render query or a training-suffix vertex.
             if (nrcCaptureNow || (nrcSuffixTrackThisVertex && !nrcSuffixRR)) {
-                // Albedo: hemispherical-directional reflectance.
-                constexpr int nRhoSamples = 16;
-                const Float ucRho[nRhoSamples] = {
-                    0.75741637, 0.37870818, 0.7083487, 0.18935409, 0.9149363, 0.35417435,
-                    0.5990858,  0.09467703, 0.8578725, 0.45746812, 0.686759,  0.17708716,
-                    0.9674518,  0.2995429,  0.5083201, 0.047338516};
-                const Point2f uRho[nRhoSamples] = {
-                    Point2f(0.855985, 0.570367), Point2f(0.381823, 0.851844),
-                    Point2f(0.285328, 0.764262), Point2f(0.733380, 0.114073),
-                    Point2f(0.542663, 0.344465), Point2f(0.127274, 0.414848),
-                    Point2f(0.964700, 0.947162), Point2f(0.594089, 0.643463),
-                    Point2f(0.095109, 0.170369), Point2f(0.825444, 0.263359),
-                    Point2f(0.429467, 0.454469), Point2f(0.244460, 0.816459),
-                    Point2f(0.756135, 0.731258), Point2f(0.516165, 0.152852),
-                    Point2f(0.180888, 0.214174), Point2f(0.898579, 0.503897)};
-                // Reflectance decomposition R = alpha + beta (Muller et al.
-                // 2021 Sec. 4.1): alpha is the diffuse reflectance and beta
-                // is the specular reflectance, both evaluated spectrally at
-                // this path's sampled wavelengths. Computed explicitly per
-                // BxDF type -- rather than from bsdf.rho()'s single combined
-                // stochastic estimate -- so the diffuse/specular split used
-                // to factor Ls is well defined and (where a closed form
-                // exists) noise-free.
-                SampledSpectrum alpha(0.f), beta(0.f);
-                if constexpr (std::is_same_v<ConcreteBxDF, DiffuseBxDF>) {
-                    // Lambertian: f = R * InvPi over the whole hemisphere, so
-                    // the hemispherical-directional reflectance is exactly R
-                    // -- no specular term.
-                    alpha = bxdf.GetR();
-                } else if constexpr (std::is_same_v<ConcreteBxDF, DielectricBxDF>) {
-                    // Directional specular reflectance beta(x,omega): unlike
-                    // F0() (Fresnel at normal incidence only), estimate rho
-                    // at this vertex's actual outgoing direction and
-                    // roughness -- restricted to the Reflection lobe only,
-                    // since bsdf.rho()'s default sampling would also draw
-                    // transmission samples, which aren't "reflectance". Same
-                    // Monte Carlo estimator as BxDF::rho() (bxdfs.cpp), just
-                    // called directly on the concrete BxDF with sampleFlags
-                    // pinned to Reflection.
-                    Vector3f woLocal = bsdf.RenderToLocal(wo);
-                    SampledSpectrum r(0.f);
-                    if (woLocal.z != 0) {
-                        for (int i = 0; i < nRhoSamples; ++i) {
-                            pstd::optional<BSDFSample> bs = bxdf.Sample_f(
-                                woLocal, ucRho[i], uRho[i], TransportMode::Radiance,
-                                BxDFReflTransFlags::Reflection);
-                            if (bs && bs->pdf > 0)
-                                r += bs->f * AbsCosTheta(bs->wi) / bs->pdf;
-                        }
-                        r /= nRhoSamples;
-                    }
-                    beta = r;
-                } else if constexpr (std::is_same_v<ConcreteBxDF, ConductorBxDF>) {
-                    // Purely specular/glossy reflection off a conductor: no
-                    // transmission and no diffuse term, so the ordinary
-                    // combined rho() estimate already IS the directional
-                    // specular reflectance beta(x,omega) at this vertex's
-                    // actual outgoing direction and roughness -- no need to
-                    // restrict sampleFlags here like the dielectric case, and
-                    // more accurate than F0()'s normal-incidence-only value.
-                    beta = bsdf.rho(wo, ucRho, uRho);
-                } else {
-                    // No explicit decomposition yet for this BxDF type
-                    // (diffuse transmission, thin dielectric, layered/coated,
-                    // hair, measured, ...): fall back to the combined
-                    // hemispherical-directional reflectance, as before,
-                    // bucketed as "diffuse" for lack of a better split.
-                    alpha = bsdf.rho(wo, ucRho, uRho);
-                }
-                // Combined reflectance R = alpha+beta (Muller et al. 2021
-                // Sec. 4.1), used to reconstruct the actual radiance
-                // prediction L_hat_s = R*q from the network's raw factored
-                // output q -- done inside the SpectralRelativeL2 tcnn loss
-                // (spectral_relative_l2.h) and at inference/bootstrap time
-                // (NRCTrainAccumulatedRecords()), not by dividing the training
-                // target here. Kept distinct from alpha/beta below, which
-                // are fed to the network as separate input features --
-                // feeding the network alpha+beta instead of alpha alone
-                // would leak beta into the "diffuse" input slot.
-                SampledSpectrum reflectanceFactor = alpha + beta;
-
-                Point3f p(w.pi);
                 float *row =
                     nrcSuffixTrackThisVertex
                         ? nrcSuffixInputs +
                               (size_t(w.pixelIndex) * kNRCMaxSuffixLen + nrcSuffixSlot) *
                                   kNRCInputDims
                         : nrcInputs + size_t(w.pixelIndex) * kNRCInputDims;
-                // Spectral hemispherical-directional reflectance at this
-                // vertex, stored alongside the input row for later use
-                // reconstructing the network's radiance prediction as R*q
-                // (Muller et al. 2021 Sec. 4.1) -- see integrator.h.
                 float *reflectanceRow =
                     nrcSuffixTrackThisVertex
                         ? nrcSuffixReflectance +
                               (size_t(w.pixelIndex) * kNRCMaxSuffixLen + nrcSuffixSlot) *
                                   NSpectrumSamples
                         : nrcReflectance + size_t(w.pixelIndex) * NSpectrumSamples;
-                for (int c = 0; c < NSpectrumSamples; ++c)
-                    reflectanceRow[c] = Clamp(reflectanceFactor[c], 0.f, 1.f);
-                // dims 0-35: position, normalized to [0,1] via scene bounds, then encoded
-                // with 12 sin-only frequency bands per axis (Muller et al. 2021
-                // explicitly omit the cosine half used by NeRF-style encodings). Fed to
-                // tcnn as raw Identity dims -- the frequency expansion happens here, not
-                // in tcnn.
-                Float pn[3] = {(p.x - nrcSceneBounds.pMin.x) /
-                                   (nrcSceneBounds.pMax.x - nrcSceneBounds.pMin.x),
-                               (p.y - nrcSceneBounds.pMin.y) /
-                                   (nrcSceneBounds.pMax.y - nrcSceneBounds.pMin.y),
-                               (p.z - nrcSceneBounds.pMin.z) /
-                                   (nrcSceneBounds.pMax.z - nrcSceneBounds.pMin.z)};
-                constexpr int nPosFreqs = 12;
-                for (int axis = 0; axis < 3; ++axis)
-                    for (int d = 0; d < nPosFreqs; ++d)
-                        row[axis * nPosFreqs + d] = std::sin(Float(1 << d) * pn[axis]);
-                // dims 36-37: outgoing direction, spherical (theta,phi) mapped to [0,1]
-                // -> OneBlob(4)
-                row[36] = std::acos(Clamp(wo.z, -1.f, 1.f)) * InvPi;
-                row[37] = (std::atan2(wo.y, wo.x) + Pi) * Inv2Pi;
-                // dims 38-39: shading normal, spherical (theta,phi) mapped to [0,1] ->
-                // OneBlob(4)
-                row[38] = std::acos(Clamp(ns.z, -1.f, 1.f)) * InvPi;
-                row[39] = (std::atan2(ns.y, ns.x) + Pi) * Inv2Pi;
-                // dim 40: roughness, transformed 1-exp(-r) per Muller et al. ->
-                // OneBlob(4)
-                row[40] = 1.f - std::exp(-bsdf.Roughness());
-                // dims 41-43: diffuse reflectance alpha (-> sensor RGB), raw. Muller
-                // et al. feed alpha and beta to the network as SEPARATE input features
-                // (Sec. 4.1); alpha alone goes here, NOT alpha+beta.
-                // film.ToOutputRGB() runs a Monte Carlo spectral-to-RGB estimator meant
-                // for radiance (it divides by lambda.PDF(), see PixelSensor::ToSensorRGB/
-                // SampledSpectrum::ToXYZ), so single-sample noise can push it wildly
-                // outside [0,1] even though it's actually a reflectance here. Clamping
-                // to [0,1] is a stopgap until material features get a proper stable
-                // (non-stochastic) RGB reflectance conversion.
-                RGB alphaRGB = film.ToOutputRGB(alpha, lambda);
-                row[41] = Clamp(float(alphaRGB.r), 0.f, 1.f);
-                row[42] = Clamp(float(alphaRGB.g), 0.f, 1.f);
-                row[43] = Clamp(float(alphaRGB.b), 0.f, 1.f);
-                // dims 44-46: specular reflectance beta (-> sensor RGB), raw. Reuses
-                // the same beta computed above for reflectanceFactor, so this is
-                // guaranteed consistent with it. 0 for types with no specular-lobe
-                // concept (diffuse, hair, measured, etc.). Same clamping rationale
-                // as alpha above.
-                RGB betaRGB;
-                if constexpr (std::is_same_v<ConcreteBxDF, DielectricBxDF>) {
-                    // beta is spectrally constant here (F0 broadcast to every
-                    // channel, since dielectric eta is non-spectral) -- go
-                    // straight to a grey RGB instead of running it through
-                    // film.ToOutputRGB()'s wavelength-sampling Monte Carlo
-                    // estimator, which would inject sampling noise into a
-                    // value that has no actual spectral variation to estimate.
-                    Float f0 = beta[0];
-                    betaRGB = RGB(f0, f0, f0);
-                } else {
-                    betaRGB = film.ToOutputRGB(beta, lambda);
-                }
-                row[44] = Clamp(float(betaRGB.r), 0.f, 1.f);
-                row[45] = Clamp(float(betaRGB.g), 0.f, 1.f);
-                row[46] = Clamp(float(betaRGB.b), 0.f, 1.f);
-                // dims 47-(47+NSpectrumSamples-1): this path's sampled
-                // wavelengths, normalized to [0,1] via [Lambda_min,
-                // Lambda_max] -> Identity. Needed so the network's spectral
-                // output (kNRCOutputDims == NSpectrumSamples channels) has a
-                // well-defined meaning: it predicts radiance AT these
-                // specific wavelengths, not an RGB triple.
-                for (int c = 0; c < NSpectrumSamples; ++c)
-                    row[47 + c] = (lambda[c] - Lambda_min) / (Lambda_max - Lambda_min);
-                // Per-channel CIE luminance weight for this vertex's sampled
-                // wavelengths, consumed by the SpectralRelativeL2 tcnn loss
-                // (nrc_config.json) to compute a properly wavelength-weighted
-                // spectral luminance Y = dot(prediction, weight) instead of
-                // an unweighted mean across channels. Derived exactly the
-                // way PBRT itself converts a spectral sample to photometric
-                // luminance (SampledSpectrum::y(), util/spectrum.cpp):
-                // weight[c] = ybar(lambda_c) / (pdf_c * NSpectrumSamples *
-                // CIE_Y_integral). SafeDiv zeroes out channels whose pdf is
-                // 0 (e.g. terminated secondary wavelengths) instead of
-                // producing Inf/NaN.
-                {
-                    SampledSpectrum yBar = Spectra::Y().Sample(lambda);
-                    SampledSpectrum pdf = lambda.PDF();
-                    SampledSpectrum weight =
-                        SafeDiv(yBar, pdf) / (NSpectrumSamples * CIE_Y_integral);
-                    float *channelWeightRow =
-                        nrcSuffixTrackThisVertex
-                            ? nrcSuffixChannelWeight +
-                                  (size_t(w.pixelIndex) * kNRCMaxSuffixLen +
-                                   nrcSuffixSlot) *
-                                      NSpectrumSamples
-                            : nrcChannelWeight + size_t(w.pixelIndex) * NSpectrumSamples;
-                    for (int c = 0; c < NSpectrumSamples; ++c)
-                        channelWeightRow[c] = weight[c];
-                }
-                // Padding, constant 1 (paper pads to 64 for tile alignment).
-                row[47 + NSpectrumSamples] = 1.f;
-                row[48 + NSpectrumSamples] = 1.f;
+                float *channelWeightRow =
+                    nrcSuffixTrackThisVertex
+                        ? nrcSuffixChannelWeight +
+                              (size_t(w.pixelIndex) * kNRCMaxSuffixLen + nrcSuffixSlot) *
+                                  NSpectrumSamples
+                        : nrcChannelWeight + size_t(w.pixelIndex) * NSpectrumSamples;
+                nrc::ExtractFeatures(
+                    {bsdf, BxDF(&bxdf), Point3f(w.pi), wo, ns, nrcSceneBounds, lambda, film},
+                    {row, reflectanceRow, channelWeightRow});
                 if (nrcTerminateAndSubstitute) {
                     nrcRenderQuery[w.pixelIndex] = 1;
                     nrcRenderQueryDepth[w.pixelIndex] = uint8_t(w.depth);

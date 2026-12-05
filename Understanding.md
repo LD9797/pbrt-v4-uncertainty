@@ -88,10 +88,14 @@ Where a ray meets a surface. Normal pbrt job: evaluate the material, pick the ne
 NRC adds:
 
 - the **area-spread** test (finds the query vertex),
-- writing the **53 input numbers** of the vertex (`nrcInputs`, or `nrcSuffixInputs` for training tails),
+- selecting the destination for the **53 input numbers** of the vertex (`nrcInputs`, or `nrcSuffixInputs` for training tails) and calling `nrc::ExtractFeatures()`,
 - for **render paths after warmup**: stop the path (`nrcTerminateAndSubstitute`) and skip its own light sample and next ray,
 - for **training paths**: keep going and fill the tail data (`local`, `step`, reflectance, luminance weights), and decide how the tail ends,
 - remember the previous position and pdf for the next area-spread calculation.
+
+### nrc_feature_extractor.cu
+
+Computes the 53 inputs, spectral reflectance and per-wavelength luminance weights for both render-query and training-suffix vertices.
 
 ## Summary
 
@@ -99,8 +103,8 @@ NRC adds:
 camera.cpp
 -> make rays, choose training paths (tile, every 4th sample, 1 in 16 RR-only)
 
-surfscatter.cpp
--> track area spread, find the query vertex, write the 53 inputs
+surfscatter.cpp -> nrc_feature_extractor.cu
+-> track area spread, find the query vertex, compute the 53 inputs
 -> stop render paths / continue training paths into a tail (suffix)
 
 integrator.cpp

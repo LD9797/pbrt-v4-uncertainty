@@ -18,6 +18,9 @@
 #include <pbrt/gpu/util.h>
 #endif  // PBRT_BUILD_GPU_RENDERER
 #include <pbrt/options.h>
+#ifdef PBRT_BUILD_NRC
+#include <pbrt/nrc/nrc_feature_extractor.h>
+#endif
 #include <pbrt/util/parallel.h>
 #include <pbrt/util/pstd.h>
 #include <pbrt/wavefront/workitems.h>
@@ -277,7 +280,7 @@ class WavefrontPathIntegrator {
     //     into L; nrcSnapshotL is pixelSampleState.L just before that
     //     vertex's own NEE runs (currently unused bookkeeping, kept for
     //     future diagnostics).
-    static constexpr uint32_t kNRCInputDims = 49 + NSpectrumSamples;
+    static constexpr uint32_t kNRCInputDims = nrc::kNRCInputDims;
     static constexpr uint32_t kNRCOutputDims = NSpectrumSamples;
 
     // Muller et al. 2021 Sec. 4.2: each frame trains on a fixed budget of

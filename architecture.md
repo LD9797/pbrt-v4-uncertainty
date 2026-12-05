@@ -71,7 +71,7 @@ pbrt-v4 is a **physically based renderer** supporting CPU and GPU execution path
 nrc/
 ├── nrc.h/cu                    # NeuralRadianceCache — TCNN wrapper (Pimpl)
 ├── nrc_config.h                # Embedded default JSON config (constexpr)
-├── nrc_feature_extractor.h/cu  # Extract 32-dim feature vectors from BSDF hits
+├── nrc_feature_extractor.h/cu  # Extract 53 spectral features and reflectance/weights at BSDF hits
 ├── nrc_integrator_hooks.h/cpp  # Integrator integration: reset/train/infer/dump
 └── nrc_image_io.cpp            # EXR output for predicted radiance image
 ```
@@ -82,7 +82,7 @@ Wavefront Integrator (per scanline pass)
          │
          ├─→ EvaluateMaterialsAndBSDFs()
          │        │
-         │        └─→ nrc::ExtractFeatures()  [writes to nrcInputs, nrcValid]
+         │        └─→ nrc::ExtractFeatures()  [writes input, reflectance and weight rows]
          │
          ├─→ UpdateFilm() → nrcTargets (radiance at first hit)
          │
@@ -186,7 +186,7 @@ The wavefront integrator touches NRC in **exactly 4 places**:
 | New integrator | `cpu/integrators.cpp` OR `wavefront/integrator.cpp` |
 | New light type | `lights.h/.cpp` + `LightSampler` |
 | New texture type | `textures.h/.cpp` + `TextureEvaluator` |
-| New NRC feature | `nrc_feature_extractor.cu` (extend `FeatureVector`) |
+| New NRC feature | `nrc_feature_extractor.cu` (update `kNRCInputDims` and layout) |
 | New NRC config | `nrc_config.h` (edit embedded JSON) |
 
 ---

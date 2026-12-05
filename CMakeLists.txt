@@ -1171,6 +1171,7 @@ if (PBRT_BUILD_NRC)
   # NRC module sources
   set(PBRT_NRC_SOURCE
     src/pbrt/nrc/nrc.cu
+    src/pbrt/nrc/nrc_feature_extractor.cu
   )
   set_source_files_properties(${PBRT_NRC_SOURCE} PROPERTIES LANGUAGE CUDA)
   target_sources(pbrt_lib PRIVATE ${PBRT_NRC_SOURCE})

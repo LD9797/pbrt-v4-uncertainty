@@ -329,7 +329,7 @@ maxDepth:   normal         | +4 for training paths (room for the tail)
 
 ## 7. What the network sees: the 53 input numbers
 
-Written in `surfscatter.cpp`. The count is `kNRCInputDims = 49 + NSpectrumSamples = 53`.
+Written by `nrc_feature_extractor.cu`, called from `surfscatter.cpp`. The count is `kNRCInputDims = 49 + NSpectrumSamples = 53`.
 Some are passed through as they are, some are expanded by the network's encoder (see `nrc_config.json`).
 
 | Index | Count | What | Encoding |
@@ -384,7 +384,8 @@ It only learns how much light *arrives*. The surface colour is multiplied back.
 | File | Role |
 |---|---|
 | `src/pbrt/wavefront/camera.cpp` | Creates rays. Chooses training paths (tile, sample, 1/16 RR-only). Saves the camera position. |
-| `src/pbrt/wavefront/surfscatter.cpp` | The heart. At every hit: area spread, query vertex, writes the 53 inputs, stops render paths, tracks the training suffix (`local`, `step`, `inputs`, `R`, weights). |
+| `src/pbrt/wavefront/surfscatter.cpp` | At every hit: area spread, query vertex, selects feature rows, stops render paths, tracks the training suffix (`local`, `step`). |
+| `src/pbrt/nrc/nrc_feature_extractor.h/cu` | Computes the 53 inputs, spectral reflectance and luminance weights for render-query and training-suffix vertices. |
 | `src/pbrt/wavefront/integrator.cpp` | Coordinator. Allocates buffers. The sample loop. Emission added to suffix. Light samples (NEE) added to suffix. `NRCInferenceForRenderPaths`, `NRCTrainingSuffixFinish`, `NRCAccumulateTrainingRecords`, `NRCTrainAccumulatedRecords`, `NRCUpdateTrainingTile`, debug output. |
 | `src/pbrt/wavefront/integrator.h` | Declares all `nrc*` buffers and functions. |
 | `src/pbrt/wavefront/workitems.h` | Constants such as `kNRCMaxSuffixLen`, `kNRCRROnlySuffixDepthCap`. |

@@ -1,4 +1,5 @@
-#include <nrc/nrc.h>
+#include <pbrt/nrc/nrc.h>
+#include <pbrt/nrc/nrc_config.h>
 
 #include <tiny-cuda-nn/common.h>
 #include <tiny-cuda-nn/config.h>
@@ -26,18 +27,7 @@ struct NeuralRadianceCache::Impl {
                 throw std::runtime_error("NRC: cannot open config file: " + configFile);
             return tcnn::json::parse(f);
         }
-        return {
-            {"loss",      {{"otype", "L2"}}},
-            {"optimizer", {{"otype", "Adam"}, {"learning_rate", 1e-3}}},
-            {"encoding",  {{"otype", "Identity"}}},
-            {"network",   {
-                {"otype",             "FullyFusedMLP"},
-                {"activation",        "ReLU"},
-                {"output_activation", "None"},
-                {"n_neurons",         64},
-                {"n_hidden_layers",   3}
-            }}
-        };
+        return tcnn::json::parse(kDefaultConfig);
     }
 
     Impl(uint32_t nIn, uint32_t nOut, const std::string &configFile)

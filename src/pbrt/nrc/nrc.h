@@ -25,7 +25,7 @@ class NeuralRadianceCache {
     // per-sample stride convention as dTargets) forwarded verbatim to tcnn
     // as the training step's "data_pdf" argument. Vanilla losses
     // (RelativeL2, L2, ...) don't use it. It exists so pbrt-side code can
-    // hand the SpectralRelativeL2 loss (see nrc_config.json) two
+    // hand the SpectralRelativeL2 loss (see nrc_config.h) two
     // per-sample, per-channel auxiliary vectors it needs to turn the raw
     // network output into an actual radiance prediction and evaluate
     // Muller et al. 2021 Eq. 5 on it: channels [0, nOutputDims) are the
