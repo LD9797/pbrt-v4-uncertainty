@@ -18,3 +18,7 @@ rtc
 /.vscode
 /.direnv
 /*.jpg
+
+experiments
+.venv
+.github
